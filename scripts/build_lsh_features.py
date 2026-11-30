@@ -3,7 +3,7 @@
     python scripts/build_lsh_features.py --regime random                 # split_random from splits.csv
     python scripts/build_lsh_features.py --regime random grouped         # several regimes, shingles computed once
     python scripts/build_lsh_features.py --regime grouped --seed 1 2     # splits generated in code from seeds
-    python scripts/build_lsh_features.py --regime cluster --seed 1 --clusters clusters.csv
+    python scripts/build_lsh_features.py --regime cluster --seed 1 --clusters topic_clusters.csv
 
 Without --seed the split is read from data/processed/splits.csv (split_<regime>); the script stops with a
 message if that column does not exist yet. With --seed the split is built in code with make_random_split /
