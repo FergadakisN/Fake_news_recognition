@@ -1,11 +1,17 @@
 """Combined LR: logistic regression on [TF-IDF + SVD | sentence embeddings | LSH features]. Tune on val, save predictions.
 
-    python scripts/run_combined_lr.py --regime grouped    # final split: compare C on val, pick the best
-    python scripts/run_combined_lr.py --regime random     # keeps the C chosen on grouped; only the split differs
+    python scripts/run_combined_lr.py --regime grouped    # chooses C on this split's own val; also random, cluster
+    python scripts/run_combined_lr.py --regime grouped --seed 1 --no-ablations   # a split generated from a seed
 
-Design: with --design compare (default for "grouped") every C in C_GRID is scored on val and the C with the best val
-ROC-AUC of the full model (all three blocks) is chosen. With --design fixed (default for every other regime) C is
-read from reports/combined_lr/grouped_summary.json, so regimes differ only in the split.
+--seed N (split-variance runs): the split is read from the `split` column of
+data/processed/features/lsh__<regime>__seed<N>.csv (built by build_lsh_features.py --seed N), so the model uses
+exactly the split the LSH features were built on. Outputs are
+tagged: model name combined_lr_seed<N>, reports/combined_lr/<regime>__seed<N>_*.
+
+Design: with --design compare (default) every C in C_GRID is scored on this split's own val and the C with the best
+ROC-AUC of the full model is chosen (ties: smallest C). No article of the split's test partition influences C.
+--design fixed instead reads C from reports/combined_lr/grouped_summary.json (it would let articles of other splits'
+test sets influence C).
 
 Ablations: every non-empty subset of the blocks (svd, emb, lsh) is also fitted over C_GRID and scored on val, so the
 report can show what each feature block adds. Only the full model writes predictions.
@@ -59,11 +65,14 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--regime", default=DESIGN_REGIME, choices=config.REGIMES)
     ap.add_argument("--design", choices=("compare", "fixed"), default=None,
-                    help=f"compare C on val, or keep the one chosen on {DESIGN_REGIME} "
-                         f"(default: compare for {DESIGN_REGIME}, fixed otherwise)")
+                    help=f"compare: choose C on this split's own val (default); fixed: keep the C chosen on {DESIGN_REGIME}")
     ap.add_argument("--no-ablations", action="store_true", help="fit only the full model (all three blocks)")
+    ap.add_argument("--seed", type=int, default=None,
+                    help="use the split generated from this seed (from lsh__<regime>__seed<N>.csv)")
     args = ap.parse_args()
-    design = args.design or ("compare" if args.regime == DESIGN_REGIME else "fixed")
+    design = args.design or "compare"
+    tag = args.regime + (f"__seed{args.seed}" if args.seed is not None else "")
+    model_name = MODEL_NAME + (f"_seed{args.seed}" if args.seed is not None else "")
     if design == "compare":
         c_grid = C_GRID
     else:
@@ -75,13 +84,20 @@ def main() -> int:
 
     t = time.time()
     try:
-        lsh = cl.load_lsh_block(args.regime)
+        lsh = cl.load_lsh_block(args.regime, seed=args.seed)
     except (FileNotFoundError, KeyError, ValueError) as e:
         sys.exit(str(e))
-    df = load_dataset(args.regime, columns=["content"])
+    if args.seed is None:
+        df = load_dataset(args.regime, columns=["content"])
+    else:   # the split the LSH features were built on
+        from fake_news.data import load_clean
+        from fake_news.similarity.lsh_features import load_lsh_features
+
+        split = load_lsh_features(args.regime, seed=args.seed)[["doc_id", "split"]]
+        df = load_clean(columns=["content"]).merge(split, on="doc_id", how="inner", validate="one_to_one")
     train, val, test = (df[df.split == s].reset_index(drop=True) for s in config.SPLIT_NAMES)
     ytr, yva = train.is_fake.to_numpy(), val.is_fake.to_numpy()
-    print(f"[{args.regime}, design {design}] train {len(train):,}  val {len(val):,}  test {len(test):,}")
+    print(f"[{tag}, design {design}] train {len(train):,}  val {len(val):,}  test {len(test):,}")
     timings["load"] = time.time() - t
 
     # ---- 1. the three blocks, computed once --------------------------------------------------------------
@@ -115,7 +131,7 @@ def main() -> int:
     timings["tuning"] = time.time() - t
     tuning = pd.DataFrame(rows)
 
-    full = tuning[tuning.blocks == FULL].sort_values("roc_auc", ascending=False).iloc[0]
+    full = tuning[tuning.blocks == FULL].sort_values(["roc_auc", "c"], ascending=[False, True]).iloc[0]   # ties: smallest C
     c = float(full.c)
     scaler, lr = fitted[c]
     print(f"\nChosen: C = {c:g} (max val ROC-AUC of the full model)")
@@ -124,7 +140,7 @@ def main() -> int:
     p = {s: lr.predict_proba(scaler.transform(cl.stack(parts[s], cl.BLOCKS)))[:, 1] for s in ("val", "test")}
     preds = pd.concat([pd.DataFrame({"doc_id": val.doc_id, "split": "val", "prob_fake": p["val"]}),
                        pd.DataFrame({"doc_id": test.doc_id, "split": "test", "prob_fake": p["test"]})])
-    pred_file = save_predictions(preds, model=MODEL_NAME, regime=args.regime)
+    pred_file = save_predictions(preds, model=model_name, regime=args.regime)
 
     coef = pd.Series(lr.coef_[0], index=cl.feature_names(cl.BLOCKS, cl.N_COMPONENTS))
     block_of = coef.index.str.split("_").str[0].map(lambda b: b if b in ("svd", "emb") else "lsh")
@@ -134,16 +150,16 @@ def main() -> int:
                       "weight": [round(float(np.linalg.norm(coef[block_of == b])), 4) for b in cl.BLOCKS]}),
     ])
 
-    best_per_subset = (tuning.sort_values("roc_auc", ascending=False).groupby("blocks", sort=False).head(1)
+    best_per_subset = (tuning.sort_values(["roc_auc", "c"], ascending=[False, True]).groupby("blocks", sort=False).head(1)
                        .set_index("blocks"))
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
-    tuning.to_csv(REPORT_DIR / f"{args.regime}_tuning.csv", index=False)
-    coef_table.to_csv(REPORT_DIR / f"{args.regime}_coefficients.csv", index=False)
+    tuning.to_csv(REPORT_DIR / f"{tag}_tuning.csv", index=False)
+    coef_table.to_csv(REPORT_DIR / f"{tag}_coefficients.csv", index=False)
     summary = {
-        "regime": args.regime, "design": design, "c": c, "blocks": list(cl.BLOCKS),
+        "regime": args.regime, "seed": args.seed, "design": design, "c": c, "blocks": list(cl.BLOCKS),
         "n_features": int(full.n_features), "svd_components": cl.N_COMPONENTS,
         "svd_explained_variance": round(svd.explained_variance, 4),
-        "selection": "max val ROC-AUC of the full model over C" if design == "compare"
+        "selection": "max val ROC-AUC (4 decimals) of the full model on this split's own val, ties: smallest C" if design == "compare"
                      else f"C fixed from {DESIGN_REGIME}_summary.json",
         "grid": {"c": list(c_grid)},
         "val": scores(yva, p["val"]),
@@ -152,12 +168,12 @@ def main() -> int:
         "n": {"train": len(train), "val": len(val), "test": len(test)},
         "seconds": {k: round(v, 1) for k, v in timings.items()},
     }
-    (REPORT_DIR / f"{args.regime}_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (REPORT_DIR / f"{tag}_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 
     print("\nBest C per block subset (val):")
     print(best_per_subset[["c", *METRICS]].to_string())
     print(f"\nLSH weights (standardised): {dict(zip(cl.LSH_COLUMNS, coef[cl.LSH_COLUMNS].round(3)))}")
-    print(f"\nWrote {pred_file.relative_to(config.PROJECT_ROOT)}, reports/combined_lr/{args.regime}_*")
+    print(f"\nWrote {pred_file.relative_to(config.PROJECT_ROOT)}, reports/combined_lr/{tag}_*")
     return 0
 
 

@@ -233,8 +233,14 @@ groups = load_groups()               # pd.Series doc_id -> group_id (final group
 
 ```bash
 python scripts/build_lsh_features.py --regime random grouped     # ~10 min per regime
+python scripts/build_lsh_features.py --regime cluster             # split_cluster from splits.csv, ~13 min
 python scripts/build_lsh_features.py --regime grouped --seed 1 2  # splits generated in code (nothing written to splits.csv)
+python scripts/build_lsh_features.py --regime cluster --seed 100 --clusters data/processed/topic_clusters.csv
 ```
+
+Without `--seed` the split is read from `splits.csv` and the file is `lsh__<regime>.csv`, the one the models load.
+With `--seed` a *different* split is generated in code and saved as `lsh__<regime>__seed<N>.csv` (only for
+extra splits, e.g. to measure variance across seeds).
 
 For every article in train, val and test, a train-only LSH index (2-word shingles, 64 × 2 bands, exact Jaccard
 ≥ 0.1) finds similar training articles and gives three features:
@@ -326,6 +332,108 @@ gain on seen topics (+0.0015; controls in notebook 05), which disappears on unse
 - `data/processed/predictions/model_c[_svd]__<regime>__clusters.csv`: `doc_id, split, cluster` for every article.
 - `reports/model_c/<regime>[__svd]_tuning.csv`, `_clusters.csv`, `_summary.json`: every setting on val, a per-cluster
   table (size, fake share, characteristic words, val ROC-AUC of Model C and the global model), and the chosen setting.
+
+### Combined LR (TF-IDF + SVD, embeddings, LSH features)
+
+One logistic regression on three feature blocks put side by side (587 columns). Everything is fitted on train only.
+Walkthrough and figures: [notebooks/06-combined-lr.ipynb](notebooks/06-combined-lr.ipynb).
+
+| Block | Features | Dims |
+|---|---|---|
+| `svd` | TF-IDF of `content` (same settings as Model C) → TruncatedSVD → L2-normalised | 200 |
+| `emb` | Sentence embeddings (`embeddings_for`) | 384 |
+| `lsh` | `fake_neighbor_share`, `max_jaccard`, `log1p(neighbor_count)` from `lsh__<regime>.csv` | 3 |
+
+The blocks are concatenated and every column is standardised with the train mean and std, so the L2 penalty treats
+all columns alike. For every split, C ∈ {0.01, 0.1, 1, 10} is chosen on
+that split's own val set (best ROC-AUC of the full model; ties: smallest C). Test is not used to choose it. Chosen:
+C = 0.1 for random and grouped, 0.01 for cluster (official splits). Every run also fits each combination of blocks
+(ablations, each with its own best C); only the full model writes predictions.
+
+```bash
+python scripts/run_combined_lr.py --regime grouped    # ~2 min: chooses C on val, runs the ablations
+python scripts/run_combined_lr.py --regime random     # also --regime cluster
+python scripts/run_combined_lr.py --regime grouped --seed 1 --no-ablations   # a seeded split (see below)
+```
+
+The LSH features of the regime must exist (`data/processed/features/lsh__<regime>.csv`, see above).
+
+```python
+from fake_news.models.combined_lr import CombinedLR, load_lsh_block
+lsh = load_lsh_block("grouped")                                     # doc_id -> the 3 LSH columns
+model = CombinedLR(c=0.1).fit(train.content, train.is_fake, train.doc_id, lsh)
+prob_fake = model.predict_proba(val.content, val.doc_id, lsh)
+```
+
+| Val ROC-AUC / F1 | random | grouped | cluster |
+|---|---|---|---|
+| **svd + emb + lsh** | **0.972 / 0.908** | **0.972 / 0.904** | **0.967 / 0.897** |
+| svd + emb | 0.969 / 0.900 | 0.970 / 0.901 | 0.966 / 0.897 |
+| svd + lsh | 0.962 / 0.889 | 0.963 / 0.887 | 0.956 / 0.884 |
+| svd | 0.957 / 0.882 | 0.959 / 0.877 | 0.955 / 0.882 |
+| emb | 0.931 / 0.846 | 0.930 / 0.835 | 0.928 / 0.820 |
+| lsh | 0.653 / 0.261 | 0.628 / 0.194 | 0.542 / 0.090 |
+
+Each block adds a little; the full model is slightly below the global TF-IDF LR of Model C (0.979 on grouped),
+probably because 200 SVD components keep only 15.5% of the TF-IDF variance. On unseen topics (`cluster`) the
+model loses only ~0.005 ROC-AUC, but the LSH block barely helps (+0.002): 95% of val articles have no neighbour
+there vs 82% of train articles, because the exclusion rule removes a training article's near-duplicate group, not
+its whole topic cluster. Train LSH features are therefore more informative than val ones in that split.
+
+**Results on the official splits** (full model; `python scripts/score_combined_lr_test.py` scores the saved
+predictions). C is chosen on the validation set of each split.
+
+| Split | Partition | ROC-AUC | Accuracy | F1 | Precision | Recall |
+|---|---|---|---|---|---|---|
+| random | val | 0.972 | 0.919 | 0.908 | 0.913 | 0.903 |
+| random | **test** | **0.974** | **0.921** | **0.910** | 0.913 | 0.907 |
+| grouped | val | 0.972 | 0.915 | 0.904 | 0.910 | 0.898 |
+| grouped | **test** | **0.973** | **0.917** | **0.906** | 0.914 | 0.898 |
+| cluster | val | 0.967 | 0.909 | 0.897 | 0.906 | 0.889 |
+| cluster | **test** | **0.960** | **0.895** | **0.877** | 0.912 | 0.845 |
+
+These are single splits. The next table shows how much the scores change from split to split.
+
+**Several splits (seeds).** Each regime is repeated on five more splits; each one chooses its C on its own val set. Mean ± standard deviation
+of 6 splits (official + 5):
+
+| Split | Partition | ROC-AUC | Accuracy | F1 | Precision | Recall |
+|---|---|---|---|---|---|---|
+| random | val | 0.972 ± 0.001 | 0.917 ± 0.002 | 0.905 ± 0.002 | 0.912 ± 0.002 | 0.899 ± 0.005 |
+| random | test | 0.974 ± 0.001 | 0.919 ± 0.002 | 0.908 ± 0.003 | 0.913 ± 0.002 | 0.902 ± 0.005 |
+| grouped | val | 0.972 ± 0.001 | 0.916 ± 0.001 | 0.904 ± 0.001 | 0.910 ± 0.002 | 0.899 ± 0.003 |
+| grouped | test | 0.972 ± 0.001 | 0.915 ± 0.003 | 0.903 ± 0.003 | 0.910 ± 0.006 | 0.896 ± 0.004 |
+| cluster | val | 0.965 ± 0.007 | 0.906 ± 0.011 | 0.893 ± 0.013 | 0.894 ± 0.013 | 0.893 ± 0.025 |
+| cluster | test | 0.963 ± 0.006 | 0.900 ± 0.009 | 0.886 ± 0.011 | 0.895 ± 0.012 | 0.878 ± 0.031 |
+
+- Random and grouped are almost the same on val. On test, random is about 0.003 ROC-AUC higher, and all six random
+  scores are above all six grouped scores: a small but consistent gap.
+- Cluster is lower on average and varies about five times more on test: it depends on which topics are held out.
+
+**Which seeds.** Random and grouped use 1 2 3 4 5. For cluster, a plain seed can give a badly balanced split, so
+`pick_cluster_seeds.py` scores 500 ways to assign the topics (the same ones tried for the official split). It keeps the
+five best balanced after the official one (407), each with a different set of test topics: **100 421 343 58 364**.
+
+```bash
+python scripts/pick_cluster_seeds.py                                             # 1. choose the cluster seeds
+python scripts/build_lsh_features.py --regime random grouped --seed 1 2 3 4 5    # 2. splits + LSH features (~2 h)
+python scripts/build_lsh_features.py --regime cluster --seed 100 421 343 58 364 --clusters data/processed/topic_clusters.csv
+python scripts/run_combined_lr.py --regime grouped --seed 1 --no-ablations       # 3. once per regime and seed
+python scripts/split_variance.py --partitions val test                           # 4. mean and standard deviation
+```
+
+**Limits.** The splits reuse the same articles, so ± is the spread between these splits, not a confidence interval.
+Cluster test sets overlap (topic 18 is in all five extra ones; seed 421 shares 4 of its 5 test topics with the official
+split). Seeded LSH features and predictions are not in git; rebuild them as above.
+
+- `data/processed/predictions/combined_lr__<regime>.csv`: `doc_id, split, prob_fake` for val and test.
+- `reports/combined_lr/test_results.csv`: val and test metrics (with confusion matrix) of the full model per regime.
+- `reports/combined_lr/<regime>_tuning.csv`: every (block subset, C) on val.
+- `reports/combined_lr/<regime>_coefficients.csv`: LR weights of the 3 LSH features and the L2 norm of each block's weights.
+- `reports/combined_lr/<regime>_summary.json`: chosen C, val metrics, best ablation per block subset, timings.
+- Seeded runs add `__seed<N>` to the report names; predictions are `combined_lr_seed<N>__<regime>.csv`.
+- `reports/split_variance/`: `cluster_seeds.json` (chosen seeds), `combined_lr_runs.csv` (every run),
+  `combined_lr_summary.csv` (mean and standard deviation).
 
 ### Paths and constants
 
@@ -437,26 +545,33 @@ Unit tests on small examples, plus checks of your real data against the referenc
 │   ├── interim/        Cleaned data (not in git)
 │   └── processed/      splits.csv, clean_fingerprint.json, near_dup_groups[_minhash].csv, features/, embeddings/ (in git), predictions/ (not in git)
 ├── models/             Trained and serialized models
-├── notebooks/          00-how-to-use, 01-data-analysis, 02-data-cleaning, 03-embeddings, 04-minhash-lsh, 05-kmeans
+├── notebooks/          00-how-to-use, 01-data-analysis, 02-data-cleaning, 03-embeddings, 04-minhash-lsh, 05-kmeans,
+│                       06-combined-lr
 ├── reports/
 │   ├── cleaning/       Cleaning log, DECISIONS.md (in git)
 │   ├── minhash/        Near-duplicate statistics, LSH feature design and sanity checks, LSH evaluation,
 │   │                   REPORT_NOTES.md, note on cleaning residue
 │   ├── lsh_features/   Neighbour voting analysis on val (how informative the neighbours are)
 │   ├── model_c/        Model C tuning, per-cluster tables and chosen setting
+│   ├── combined_lr/    Combined LR tuning, block ablations, coefficients and chosen setting
+│   ├── split_variance/ Scores over several splits (mean and standard deviation), cluster seeds
 │   └── figures/        Figures for the report
 ├── scripts/            prepare_data.py (data), compute_embeddings.py (embeddings),
 │                       find_near_duplicates.py + find_paraphrases.py (groups), build_grouped_split.py,
 │                       build_lsh_features.py (LSH features),
 │                       run_model_b.py (neighbour voting analysis, not a pipeline model),
 │                       evaluate_lsh.py (LSH vs exact Jaccard, leakage audit),
-│                       run_model_c.py (Model C: K-means + per-cluster LR)
+│                       run_model_c.py (Model C: K-means + per-cluster LR),
+│                       run_combined_lr.py (LR on SVD + embeddings + LSH features),
+│                       score_combined_lr_test.py (its val + test scores),
+│                       pick_cluster_seeds.py + split_variance.py (several splits per regime)
 ├── src/fake_news/
 │   ├── config.py       Paths, seed, split fractions
 │   ├── data/           load.py, clean.py, markers.py (rules + decisions), split.py, integrity.py
 │   ├── features/       Text preprocessing and feature extraction; embeddings.py (sentence embeddings)
 │   ├── similarity/     MinHash, LSH, near-duplicate groups, LSH neighbour features (from scratch)
-│   ├── models/         Training and prediction; model_c.py (K-means + per-cluster LR)
+│   ├── models/         Training and prediction; model_c.py (K-means + per-cluster LR),
+│   │                   combined_lr.py (LR on SVD + embeddings + LSH features)
 │   └── evaluation/     metrics.py (evaluate), predictions.py (shared prediction files)
 ├── tests/              Unit tests
 ├── pyproject.toml      Package definition for `pip install -e .`
