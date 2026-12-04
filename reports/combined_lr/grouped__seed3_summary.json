@@ -1,0 +1,50 @@
+{
+  "regime": "grouped",
+  "seed": 3,
+  "design": "compare",
+  "c": 0.01,
+  "blocks": [
+    "svd",
+    "emb",
+    "lsh"
+  ],
+  "n_features": 587,
+  "svd_components": 200,
+  "svd_explained_variance": 0.1547,
+  "selection": "max val ROC-AUC (4 decimals) of the full model on this split's own val, ties: smallest C",
+  "grid": {
+    "c": [
+      0.01,
+      0.1,
+      1.0,
+      10.0
+    ]
+  },
+  "val": {
+    "roc_auc": 0.9727,
+    "accuracy": 0.9158,
+    "f1": 0.9049,
+    "precision": 0.9076,
+    "recall": 0.9023
+  },
+  "ablations_val_best_c": {
+    "svd+emb+lsh": {
+      "c": 0.01,
+      "roc_auc": 0.9727,
+      "accuracy": 0.9158,
+      "f1": 0.9049,
+      "precision": 0.9076,
+      "recall": 0.9023
+    }
+  },
+  "n": {
+    "train": 43766,
+    "val": 9380,
+    "test": 9379
+  },
+  "seconds": {
+    "load": 1.5,
+    "features": 111.2,
+    "tuning": 14.4
+  }
+}

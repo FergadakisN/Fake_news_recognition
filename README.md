@@ -8,6 +8,13 @@ This README explains how to set up the project and how to use the **shared code*
 the data, the splits, `evaluate()` and the prediction file format. Everyone should use these,
 so that all models are trained and scored on exactly the same data.
 
+> **Submission notebook.** [notebooks/project_notebook.ipynb](notebooks/project_notebook.ipynb) runs the whole project in
+> one file with only pip packages (`numpy pandas scipy scikit-learn matplotlib`) and no `fake_news` import. If it runs
+> outside the repository, it downloads the data it needs from this repository on GitHub (about 130 MB). That includes
+> `data/processed/welfake_clean_content.csv.gz`, the cleaned articles as `doc_id, content, is_fake`. It rebuilds the
+> MinHash groups, the three splits and the topic clusters, checks them against the committed files, and reproduces
+> every figure and table of the report (about 10 minutes on a CPU).
+
 > **Start here**
 >
 > ```bash
@@ -546,7 +553,7 @@ Unit tests on small examples, plus checks of your real data against the referenc
 │   └── processed/      splits.csv, clean_fingerprint.json, near_dup_groups[_minhash].csv, features/, embeddings/ (in git), predictions/ (not in git)
 ├── models/             Trained and serialized models
 ├── notebooks/          00-how-to-use, 01-data-analysis, 02-data-cleaning, 03-embeddings, 04-minhash-lsh, 05-kmeans,
-│                       06-combined-lr
+│                       06-combined-lr; project_notebook (everything in one file, for the submission)
 ├── reports/
 │   ├── cleaning/       Cleaning log, DECISIONS.md (in git)
 │   ├── minhash/        Near-duplicate statistics, LSH feature design and sanity checks, LSH evaluation,

@@ -1,0 +1,107 @@
+{
+  "rule": "n best balance scores among 500 make_group_split(stratify=False) orders, >= 3 clusters in val and test, each with a different set of test clusters, official seed excluded",
+  "official": {
+    "seed": 407,
+    "score": 0.0117
+  },
+  "seeds": [
+    100,
+    421,
+    343,
+    58,
+    364
+  ],
+  "details": [
+    {
+      "seed": 100,
+      "score": 0.0223,
+      "val_clusters": [
+        3,
+        4,
+        9,
+        14,
+        15,
+        16
+      ],
+      "test_clusters": [
+        6,
+        18,
+        23,
+        31
+      ]
+    },
+    {
+      "seed": 421,
+      "score": 0.0265,
+      "val_clusters": [
+        9,
+        12,
+        13,
+        21,
+        27
+      ],
+      "test_clusters": [
+        1,
+        2,
+        8,
+        18,
+        20
+      ]
+    },
+    {
+      "seed": 343,
+      "score": 0.0285,
+      "val_clusters": [
+        1,
+        12,
+        18,
+        19,
+        28
+      ],
+      "test_clusters": [
+        2,
+        3,
+        7,
+        14,
+        22,
+        23
+      ]
+    },
+    {
+      "seed": 58,
+      "score": 0.0289,
+      "val_clusters": [
+        12,
+        13,
+        16,
+        19,
+        28
+      ],
+      "test_clusters": [
+        7,
+        18,
+        21,
+        25,
+        27
+      ]
+    },
+    {
+      "seed": 364,
+      "score": 0.0328,
+      "val_clusters": [
+        0,
+        21,
+        26,
+        27,
+        28
+      ],
+      "test_clusters": [
+        4,
+        9,
+        17,
+        18,
+        25
+      ]
+    }
+  ]
+}
