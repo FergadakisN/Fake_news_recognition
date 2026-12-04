@@ -1,0 +1,7 @@
+feature,weight
+fake_neighbor_share,0.716
+max_jaccard,0.0459
+log_neighbor_count,-0.1972
+||svd|| (L2 norm of block weights),2.4441
+||emb|| (L2 norm of block weights),1.9229
+||lsh|| (L2 norm of block weights),0.7441
