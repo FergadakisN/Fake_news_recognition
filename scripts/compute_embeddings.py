@@ -1,8 +1,8 @@
 """Compute the sentence embeddings of all cleaned articles, then check them.
 
-    python src/fake_news/features/compute_embeddings.py                  # the normal run
-    python src/fake_news/features/compute_embeddings.py --sample 1000    # timing test: estimates the full run on this machine
-    python src/fake_news/features/compute_embeddings.py --rebuild        # recompute even if the cache is up to date
+    python scripts/compute_embeddings.py                  # the normal run
+    python scripts/compute_embeddings.py --sample 1000    # timing test: estimates the full run on this machine
+    python scripts/compute_embeddings.py --rebuild        # recompute even if the cache is up to date
 
 Interrupted runs resume where they stopped. Output goes to data/processed/embeddings/.
 The run must end with "All checks passed".
